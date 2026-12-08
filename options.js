@@ -139,19 +139,10 @@ function renderMethods() {
     box.checked = !!S.methods[m.key];
     box.onchange = () => {
       S.methods[m.key] = box.checked;
-      if (!box.checked && S.clickAction === m.key) S.clickAction = CLICKABLE.find(k => S.methods[k]) || S.clickAction;
       scheduleSave(); renderMethods();
     };
     body.appendChild(tr);
   });
-
-  const sel = $("clickAction");
-  sel.innerHTML = "";
-  CLICKABLE.filter(k => S.methods[k]).forEach((k) => {
-    sel.add(new Option(METHODS.find(m => m.key === k).name, k, false, k === S.clickAction));
-  });
-  if (!sel.options.length) sel.add(new Option("（所有截图方式都关了）", ""));
-  sel.disabled = !sel.value;
   renderShortcuts();
 }
 
@@ -164,7 +155,6 @@ async function renderShortcuts() {
   });
 }
 
-$("clickAction").addEventListener("change", () => { S.clickAction = $("clickAction").value; scheduleSave(); });
 window.addEventListener("focus", renderShortcuts);   // 从快捷键页面回来时刷新
 
 /* ---------- 其他设置 ---------- */

@@ -12,16 +12,13 @@ let busy = false;
 
 /* ---------------- 入口：图标、右键菜单、快捷键、粘贴白板 ---------------- */
 
-chrome.action.onClicked.addListener(async (tab) => {
-  const s = await loadSettings();
-  run(tab, s.clickAction);           // clickAction 为 paste 时图标会直接弹出白板，不会走到这里
-});
+// 点击扩展图标会打开迷你面板（popup.html），面板上的按钮通过消息让这里执行
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command === "next-mode") return cycleMode();
   const method = METHODS.find(m => m.command === command);
   if (!method) return;
-  if (method.key === "paste") return openPasteWindow();
+  if (method.key === "paste") return openPasteBoard();
   tab = tab || (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
   run(tab, method.key);
 });
@@ -31,7 +28,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (id === "cap:full") return run(tab, "full");
   if (id === "cap:region") return run(tab, "region");
   if (id === "cap:fullpage") return run(tab, "fullpage");
-  if (id === "paste") return openPasteWindow();
+  if (id === "paste") return openPasteBoard();
   if (id === "ask:selection") return run(tab, "selection", { info });
   if (id === "ask:image") return run(tab, "image", { info });
   if (id === "history") return openResults();
@@ -40,12 +37,22 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (id.startsWith("profile:")) return updateSettings(s => { s.activeProfileId = id.slice(8); });
 });
 
-// 粘贴白板发来的图片或文字
+// 迷你面板发来的消息
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type !== "ask") return;
-  run({ title: "粘贴的内容", url: "" }, "paste", { image: msg.image, text: msg.text });
-  sendResponse({ ok: true });
+  if (msg?.type === "ask") {          // 白板里粘贴的图片或文字
+    run({ title: "粘贴的内容", url: "" }, "paste", { image: msg.image, text: msg.text });
+    sendResponse({ ok: true });
+  } else if (msg?.type === "run") {   // 面板上的截图按钮
+    currentPageTab().then(tab => run(tab, msg.how));
+    sendResponse({ ok: true });
+  }
 });
+
+// 用户正在看的网页标签（跳过面板窗口自己）
+async function currentPageTab() {
+  const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+  return (await chrome.tabs.query({ active: true, windowId: win.id }))[0];
+}
 
 chrome.notifications.onClicked.addListener((id) => {
   chrome.notifications.clear(id);
@@ -64,7 +71,7 @@ let uiChain = Promise.resolve();
 function refreshUi() {
   uiChain = uiChain.then(async () => {
     const s = await loadSettings();
-    await chrome.action.setPopup({ popup: s.clickAction === "paste" ? "paste.html" : "" });
+    await chrome.action.setPopup({ popup: "popup.html" });
 
     await chrome.contextMenus.removeAll();
     const add = (o) => chrome.contextMenus.create({ contexts: ["action"], ...o }, () => void chrome.runtime.lastError);
@@ -108,10 +115,17 @@ async function cycleMode() {
   notify({ ...s, notifyDuration: "3" }, "已切换模式", next.name);
 }
 
-async function openPasteWindow() {
+// 打开面板并直接展开白板；打不开面板时（比如没有聚焦的浏览器窗口）改用小窗口
+async function openPasteBoard() {
   const s = await loadSettings();
   if (!s.methods.paste) return notify({ ...s, notifyDuration: "3" }, "粘贴白板已关闭", "可以在设置页的“截图方式”里重新打开。");
-  chrome.windows.create({ url: chrome.runtime.getURL("paste.html?window=1"), type: "popup", width: 440, height: 420 });
+  await chrome.storage.session.set({ openPaste: true });
+  try {
+    await chrome.action.openPopup();
+  } catch {
+    await chrome.storage.session.remove("openPaste");
+    chrome.windows.create({ url: chrome.runtime.getURL("popup.html?window=1&paste=1"), type: "popup", width: 360, height: 480 });
+  }
 }
 
 function openResults() {

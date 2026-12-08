@@ -28,7 +28,6 @@ const METHODS = [
   { key: "selection", name: "选中文字",     desc: "选中网页文字后右键或按快捷键，直接发文字",   command: "ask-selection" },
   { key: "image",     name: "网页图片",     desc: "右键网页上的图片，把原图发给 AI",           command: null }
 ];
-const CLICKABLE = ["region", "full", "fullpage", "paste"];   // 可以设为“点击图标”的方式
 
 const DEFAULT_SETTINGS = {
   methods: { region: true, full: true, fullpage: true, paste: true, selection: true, image: true },
@@ -37,7 +36,6 @@ const DEFAULT_SETTINGS = {
   fallback: true,           // 当前配置失败时依次尝试其他配置
   modes: DEFAULT_MODES,
   activeModeId: "answer",
-  clickAction: "full",      // 点击图标时用哪种方式（CLICKABLE 之一）
   notifyDuration: "system", // system 系统默认 | sticky 一直停留 | "5" / "10" / "20" 秒后消失
   silent: false,
   autoCopy: false,
@@ -65,9 +63,6 @@ async function loadSettings() {
   if (!s.profiles.some(p => p.id === s.activeProfileId)) s.activeProfileId = s.profiles[0]?.id || "";
   if (!s.modes.some(m => m.id === s.activeModeId)) s.activeModeId = s.modes[0].id;
   s.methods = { ...DEFAULT_SETTINGS.methods, ...(s.methods || {}) };
-  if (!CLICKABLE.includes(s.clickAction) || !s.methods[s.clickAction]) {
-    s.clickAction = CLICKABLE.find(k => s.methods[k]) || "full";
-  }
   return s;
 }
 
