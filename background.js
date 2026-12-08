@@ -1,29 +1,50 @@
 importScripts("config.js");
 
 const TIMEOUT_MS = 60_000;
+const LONG_MAX_SCREENS = 8;        // 长截图最多拼几屏
+const LONG_MAX_W = 1600, LONG_MAX_H = 8000;
+const IMAGE_MAX_SIDE = 2400;       // 粘贴 / 网页图片的最长边
+const SOURCE_LABEL = {
+  full: "当前屏幕", region: "框选", fullpage: "整页长图",
+  selection: "选中文字", image: "网页图片", paste: "粘贴"
+};
 let busy = false;
 
-/* ---------------- 入口：图标、右键菜单、快捷键 ---------------- */
+/* ---------------- 入口：图标、右键菜单、快捷键、粘贴白板 ---------------- */
 
 chrome.action.onClicked.addListener(async (tab) => {
   const s = await loadSettings();
-  run(tab, s.clickAction);
+  run(tab, s.clickAction);           // clickAction 为 paste 时图标会直接弹出白板，不会走到这里
 });
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
-  tab = tab || (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
-  if (command === "capture-region") return run(tab, "region");
   if (command === "next-mode") return cycleMode();
+  const method = METHODS.find(m => m.command === command);
+  if (!method) return;
+  if (method.key === "paste") return openPasteWindow();
+  tab = tab || (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  run(tab, method.key);
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = String(info.menuItemId);
   if (id === "cap:full") return run(tab, "full");
   if (id === "cap:region") return run(tab, "region");
+  if (id === "cap:fullpage") return run(tab, "fullpage");
+  if (id === "paste") return openPasteWindow();
+  if (id === "ask:selection") return run(tab, "selection", { info });
+  if (id === "ask:image") return run(tab, "image", { info });
   if (id === "history") return openResults();
   if (id === "settings") return chrome.runtime.openOptionsPage();
   if (id.startsWith("mode:")) return updateSettings(s => { s.activeModeId = id.slice(5); });
   if (id.startsWith("profile:")) return updateSettings(s => { s.activeProfileId = id.slice(8); });
+});
+
+// 粘贴白板发来的图片或文字
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.type !== "ask") return;
+  run({ title: "粘贴的内容", url: "" }, "paste", { image: msg.image, text: msg.text });
+  sendResponse({ ok: true });
 });
 
 chrome.notifications.onClicked.addListener((id) => {
@@ -31,38 +52,45 @@ chrome.notifications.onClicked.addListener((id) => {
   openResults();
 });
 
-chrome.runtime.onInstalled.addListener(() => buildMenus());
-chrome.runtime.onStartup.addListener(() => buildMenus());
+chrome.runtime.onInstalled.addListener(() => refreshUi());
+chrome.runtime.onStartup.addListener(() => refreshUi());
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.settings) buildMenus();
+  if (area === "local" && changes.settings) refreshUi();
 });
 
-/* ---------------- 右键菜单（扩展图标上） ---------------- */
+/* ---------------- 菜单与图标行为 ---------------- */
 
-let menuChain = Promise.resolve();
-function buildMenus() {
-  menuChain = menuChain.then(async () => {
+let uiChain = Promise.resolve();
+function refreshUi() {
+  uiChain = uiChain.then(async () => {
     const s = await loadSettings();
+    await chrome.action.setPopup({ popup: s.clickAction === "paste" ? "paste.html" : "" });
+
     await chrome.contextMenus.removeAll();
     const add = (o) => chrome.contextMenus.create({ contexts: ["action"], ...o }, () => void chrome.runtime.lastError);
+    const on = s.methods;
 
-    add({ id: "cap:region", title: "框选区域截图" });
-    add({ id: "cap:full", title: "截整个页面" });
+    // 扩展图标的右键菜单（顶层最多 6 项），只显示已开启的方式
+    if (on.region) add({ id: "cap:region", title: "框选区域截图" });
+    if (on.full) add({ id: "cap:full", title: "截当前屏幕" });
+    if (on.fullpage) add({ id: "cap:fullpage", title: "截整页长图" });
+    if (on.paste) add({ id: "paste", title: "粘贴图片提问…" });
 
     add({ id: "modes", title: `模式：${s.modes.find(m => m.id === s.activeModeId)?.name}` });
     s.modes.forEach(m => add({ id: "mode:" + m.id, parentId: "modes", type: "radio", title: m.name, checked: m.id === s.activeModeId }));
 
+    add({ id: "more", title: "更多" });
     const active = s.profiles.find(p => p.id === s.activeProfileId);
-    add({ id: "profiles", title: `API：${active ? active.name : "未配置"}` });
-    if (s.profiles.length) {
-      s.profiles.forEach(p => add({ id: "profile:" + p.id, parentId: "profiles", type: "radio", title: p.name, checked: p.id === s.activeProfileId }));
-    } else {
-      add({ id: "settings", parentId: "profiles", title: "去设置页添加…" });
-    }
+    add({ id: "profiles", parentId: "more", title: `API：${active ? active.name : "未配置"}` });
+    s.profiles.forEach(p => add({ id: "profile:" + p.id, parentId: "profiles", type: "radio", title: p.name, checked: p.id === s.activeProfileId }));
+    add({ id: "history", parentId: "more", title: "历史记录" });
+    add({ id: "settings", parentId: "more", title: "设置" });
 
-    add({ id: "history", title: "历史记录" });
+    // 网页里的右键菜单
+    if (on.selection) add({ id: "ask:selection", contexts: ["selection"], title: "snap-ask：问 AI「%s」" });
+    if (on.image) add({ id: "ask:image", contexts: ["image"], title: "snap-ask：把这张图发给 AI" });
   }).catch(console.error);
-  return menuChain;
+  return uiChain;
 }
 
 async function updateSettings(fn) {
@@ -80,43 +108,47 @@ async function cycleMode() {
   notify({ ...s, notifyDuration: "3" }, "已切换模式", next.name);
 }
 
+async function openPasteWindow() {
+  const s = await loadSettings();
+  if (!s.methods.paste) return notify({ ...s, notifyDuration: "3" }, "粘贴白板已关闭", "可以在设置页的“截图方式”里重新打开。");
+  chrome.windows.create({ url: chrome.runtime.getURL("paste.html?window=1"), type: "popup", width: 440, height: 420 });
+}
+
+function openResults() {
+  chrome.tabs.create({ url: chrome.runtime.getURL("result.html") });
+}
+
 /* ---------------- 主流程 ---------------- */
 
-async function run(tab, how) {
+async function run(tab, how, extra = {}) {
   if (busy || !tab) return;
   busy = true;
   try {
     const s = await loadSettings();
     const mode = s.modes.find(m => m.id === s.activeModeId);
     const order = orderedProfiles(s);
-
+    if (s.methods[how] === false) {
+      const name = METHODS.find(m => m.key === how)?.name || how;
+      notify({ ...s, notifyDuration: "3" }, `“${name}”已关闭`, "可以在设置页的“截图方式”里重新打开。");
+      return;
+    }
     if (!order.length) {
       notify(s, "还没配置 API", "请在设置页添加至少一个 API 配置。");
       chrome.runtime.openOptionsPage();
       return;
     }
 
-    // 先截图，再弹框选层，这样框选层不会出现在截图里
-    let image;
-    try {
-      image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 85 });
-    } catch (e) {
-      throw new Error("这个页面不能截图（比如 chrome:// 页面或扩展商店）。");
-    }
-
-    if (how === "region") {
-      const rect = await pickRegion(tab.id);
-      if (!rect) return;                 // 按了 Esc 或框太小
-      image = await cropImage(image, rect);
-    }
+    const input = await getInput(tab, how, extra);
+    if (!input) return;                       // 用户取消了框选
 
     setBadge("…", "#4f46e5");
-    const { answer, profile } = await askWithFallback(s, order, mode, image);
+    const { answer, profile } = await askWithFallback(s, order, mode, input);
     const text = answer.trim() || "（AI 没有返回内容）";
 
     await saveHistory(s, {
       id: uid(), time: Date.now(), title: tab.title || "", url: tab.url || "",
-      mode: mode.name, profile: profile.name, answer: text, image
+      source: SOURCE_LABEL[how] || how, mode: mode.name, profile: profile.name,
+      answer: text, image: input.image || null, question: input.text || null
     });
 
     let copied = false;
@@ -127,13 +159,44 @@ async function run(tab, how) {
     setBadge("✓", "#16a34a");
   } catch (err) {
     console.error(err);
-    const s = await loadSettings();
-    notify(s, "分析失败", err.message || String(err));
+    notify(await loadSettings(), "失败", err.message || String(err));
     setBadge("!", "#dc2626");
   } finally {
     busy = false;
     setTimeout(() => chrome.action.setBadgeText({ text: "" }), 4000);
   }
+}
+
+// 根据方式拿到要发给 AI 的内容：{ image } 或 { text }
+async function getInput(tab, how, extra) {
+  switch (how) {
+    case "full":
+      return { image: await captureVisible(tab) };
+
+    case "region": {
+      const shot = await captureVisible(tab);  // 先截图，框选层就不会出现在图里
+      const rect = await pickRegion(tab.id);
+      return rect ? { image: await cropImage(shot, rect) } : null;
+    }
+
+    case "fullpage":
+      return { image: await captureFullPage(tab) };
+
+    case "selection": {
+      const text = (await getSelectedText(tab, extra.info)).trim();
+      if (!text) throw new Error("没有拿到选中的文字。");
+      return { text: text.slice(0, 20000) };
+    }
+
+    case "image":
+      return { image: await loadImage(extra.info.srcUrl, { credentials: "include" }) };
+
+    case "paste":
+      if (extra.image) return { image: await loadImage(extra.image) };
+      if (extra.text?.trim()) return { text: extra.text.trim().slice(0, 20000) };
+      throw new Error("剪贴板里没有图片或文字。");
+  }
+  throw new Error("未知的截图方式：" + how);
 }
 
 function orderedProfiles(s) {
@@ -142,12 +205,12 @@ function orderedProfiles(s) {
   return active ? [active, ...usable.filter(p => p !== active)] : usable;
 }
 
-async function askWithFallback(s, order, mode, image) {
+async function askWithFallback(s, order, mode, input) {
   const list = s.fallback ? order : order.slice(0, 1);
   const errors = [];
   for (const profile of list) {
     try {
-      return { answer: await analyze(profile, mode, image), profile };
+      return { answer: await analyze(profile, mode, input), profile };
     } catch (e) {
       errors.push(list.length > 1 ? `${profile.name}：${friendlyError(e)}` : friendlyError(e));
     }
@@ -155,7 +218,15 @@ async function askWithFallback(s, order, mode, image) {
   throw new Error(errors.join("\n"));
 }
 
-/* ---------------- 框选区域 ---------------- */
+/* ---------------- 截图：当前屏幕 / 框选 ---------------- */
+
+async function captureVisible(tab) {
+  try {
+    return await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 85 });
+  } catch {
+    throw new Error("这个页面不能截图（比如 chrome:// 页面或扩展商店）。");
+  }
+}
 
 async function pickRegion(tabId) {
   let res;
@@ -223,6 +294,130 @@ async function cropImage(dataUrl, r) {
   return blobToDataUrl(await canvas.convertToBlob({ type: "image/jpeg", quality: 0.9 }));
 }
 
+/* ---------------- 截图：整页长图 ---------------- */
+
+async function captureFullPage(tab) {
+  const exec = async (func, args = []) =>
+    (await chrome.scripting.executeScript({ target: { tabId: tab.id }, func, args }))[0]?.result;
+
+  let page;
+  try {
+    page = await exec(pageMetrics);
+  } catch {
+    throw new Error("这个页面不能截长图（比如 chrome:// 页面），请改用普通截图。");
+  }
+
+  const positions = [];
+  for (let y = 0; y < page.scrollH && positions.length < LONG_MAX_SCREENS; y += page.vh) positions.push(y);
+
+  const shots = [];
+  try {
+    for (let i = 0; i < positions.length; i++) {
+      setBadge(`${i + 1}/${positions.length}`, "#4f46e5");
+      // 从第二屏开始隐藏固定的顶栏 / 侧栏，避免在长图里重复出现
+      const y = await exec(scrollToY, [positions[i], i === 1]);
+      await sleep(i === 0 ? 200 : 600);       // Chrome 限制每秒最多截 2 次，同时等页面渲染
+      shots.push({ y, img: await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }) });
+    }
+  } finally {
+    await exec(restorePage, [page.origY]).catch(() => {});
+  }
+
+  // 拼接
+  const first = await createImageBitmap(await (await fetch(shots[0].img)).blob());
+  const k = first.width / page.vw;
+  const cssH = Math.min(page.scrollH, shots.at(-1).y + page.vh);
+  const W = first.width, H = Math.round(cssH * k);
+  const scale = Math.min(1, LONG_MAX_W / W, LONG_MAX_H / H);
+  const canvas = new OffscreenCanvas(Math.round(W * scale), Math.round(H * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  for (const shot of shots) {
+    const bmp = shot === shots[0] ? first : await createImageBitmap(await (await fetch(shot.img)).blob());
+    ctx.drawImage(bmp, 0, Math.round(shot.y * k));
+  }
+  return blobToDataUrl(await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 }));
+}
+
+// 以下三个函数注入到网页里执行
+function pageMetrics() {
+  const d = document.documentElement;
+  return {
+    scrollH: Math.max(d.scrollHeight, document.body ? document.body.scrollHeight : 0),
+    vh: window.innerHeight, vw: window.innerWidth, origY: window.scrollY
+  };
+}
+
+function scrollToY(y, hideFixed) {
+  const d = document.documentElement;
+  if (!window.__snapAsk) {
+    window.__snapAsk = { behavior: d.style.scrollBehavior, hidden: [] };
+    d.style.scrollBehavior = "auto";
+  }
+  if (hideFixed) {
+    for (const el of document.querySelectorAll("body *")) {
+      const pos = getComputedStyle(el).position;
+      if (pos === "fixed" || pos === "sticky") {
+        window.__snapAsk.hidden.push([el, el.style.visibility]);
+        el.style.visibility = "hidden";
+      }
+    }
+  }
+  window.scrollTo(0, y);
+  return window.scrollY;
+}
+
+function restorePage(y) {
+  const st = window.__snapAsk;
+  if (!st) return;
+  st.hidden.forEach(([el, v]) => { el.style.visibility = v; });
+  window.scrollTo(0, y);
+  document.documentElement.style.scrollBehavior = st.behavior;
+  delete window.__snapAsk;
+}
+
+/* ---------------- 选中文字 / 图片 ---------------- */
+
+// 右键菜单会带上 info；用快捷键时没有，就在所有框架里找选中的文字
+async function getSelectedText(tab, info) {
+  try {
+    const target = { tabId: tab.id };
+    if (info?.frameId) target.frameIds = [info.frameId];
+    else if (!info) target.allFrames = true;
+    const results = await chrome.scripting.executeScript({ target, func: () => window.getSelection().toString() });
+    const hit = results.map(r => r.result).find(t => t && t.trim());
+    if (hit) return hit;                           // 这样能保留换行
+  } catch {}
+  if (!info) throw new Error("没有选中文字，或者这个页面不能读取选中内容。");
+  return info.selectionText || "";
+}
+
+// 读入任意图片（网址或 data URL），统一转成 JPEG 并限制尺寸
+async function loadImage(src, fetchOpts = {}) {
+  let blob;
+  try {
+    const res = await fetch(src, fetchOpts);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    blob = await res.blob();
+  } catch (e) {
+    throw new Error("图片下载失败：" + (e.message || e));
+  }
+  let bmp;
+  try {
+    bmp = await createImageBitmap(blob);
+  } catch {
+    throw new Error("这种图片格式读不了（比如 SVG），请改用框选截图。");
+  }
+  const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * scale)), h = Math.max(1, Math.round(bmp.height * scale));
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";                         // 透明背景的 PNG 垫成白底
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(bmp, 0, 0, w, h);
+  return blobToDataUrl(await canvas.convertToBlob({ type: "image/jpeg", quality: 0.9 }));
+}
+
 async function blobToDataUrl(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
@@ -230,19 +425,28 @@ async function blobToDataUrl(blob) {
   return `data:${blob.type};base64,${btoa(bin)}`;
 }
 
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
 /* ---------------- 调用 AI ---------------- */
 
-async function analyze(profile, mode, dataUrl) {
+function buildPrompt(mode, input) {
+  if (!input.text) return mode.prompt;
+  return `${mode.prompt}\n\n（这次没有截图，题目是下面这段文字。）\n\n${input.text}`;
+}
+
+async function analyze(profile, mode, input) {
   const base = profile.baseUrl.replace(/\/+$/, "");
   const maxTokens = Number(mode.maxTokens) || 800;
+  const prompt = buildPrompt(mode, input);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
-  const b64 = dataUrl.split(",")[1];
 
   try {
-    if (profile.format === "gemini") return await callGemini(base, profile, mode.prompt, dataUrl, ctrl.signal);
+    if (profile.format === "gemini") return await callGemini(base, profile, prompt, input.image, ctrl.signal);
 
     if (profile.format === "anthropic") {
+      const content = [{ type: "text", text: prompt }];
+      if (input.image) content.unshift({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: input.image.split(",")[1] } });
       const res = await fetch(`${base}/v1/messages`, {
         method: "POST",
         signal: ctrl.signal,
@@ -252,58 +456,37 @@ async function analyze(profile, mode, dataUrl) {
           "anthropic-version": "2023-06-01",
           "anthropic-dangerous-direct-browser-access": "true"
         },
-        body: JSON.stringify({
-          model: profile.model,
-          max_tokens: maxTokens,
-          messages: [{
-            role: "user",
-            content: [
-              { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
-              { type: "text", text: mode.prompt }
-            ]
-          }]
-        })
+        body: JSON.stringify({ model: profile.model, max_tokens: maxTokens, messages: [{ role: "user", content }] })
       });
       const json = await readJson(res);
       return (json.content || []).filter(b => b.type === "text").map(b => b.text).join("\n");
     }
 
     // OpenAI 兼容格式（OpenAI / 通义 / 智谱 / 其他）
+    const content = input.image
+      ? [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: input.image } }]
+      : prompt;
     const res = await fetch(`${base}/chat/completions`, {
       method: "POST",
       signal: ctrl.signal,
       headers: { "content-type": "application/json", "authorization": `Bearer ${profile.apiKey}` },
-      body: JSON.stringify({
-        model: profile.model,
-        max_tokens: maxTokens,
-        messages: [{
-          role: "user",
-          content: [
-            { type: "text", text: mode.prompt },
-            { type: "image_url", image_url: { url: dataUrl } }
-          ]
-        }]
-      })
+      body: JSON.stringify({ model: profile.model, max_tokens: maxTokens, messages: [{ role: "user", content }] })
     });
     const json = await readJson(res);
-    const content = json.choices?.[0]?.message?.content;
-    return Array.isArray(content) ? content.map(c => c.text || "").join("\n") : (content || "");
+    const out = json.choices?.[0]?.message?.content;
+    return Array.isArray(out) ? out.map(c => c.text || "").join("\n") : (out || "");
   } finally {
     clearTimeout(timer);
   }
 }
 
 // Google Gemini 原生接口（generateContent）
-async function callGemini(base, profile, prompt, dataUrl, signal) {
+async function callGemini(base, profile, prompt, image, signal) {
   const url = `${base}/v1beta/models/${encodeURIComponent(profile.model)}:generateContent`;
+  const parts = [{ text: prompt }];
+  if (image) parts.push({ inline_data: { mime_type: "image/jpeg", data: image.split(",")[1] } });
   const body = (withThinking) => JSON.stringify({
-    contents: [{
-      role: "user",
-      parts: [
-        { text: prompt },
-        { inline_data: { mime_type: "image/jpeg", data: dataUrl.split(",")[1] } }
-      ]
-    }],
+    contents: [{ role: "user", parts }],
     // 思考型模型的思考也算输出 token，所以不设输出上限，只把思考强度调低以加快速度
     generationConfig: withThinking ? { thinkingConfig: { thinkingLevel: "low" } } : {}
   });
@@ -320,7 +503,7 @@ async function callGemini(base, profile, prompt, dataUrl, signal) {
 
   const cand = json.candidates?.[0];
   const text = (cand?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join("\n");
-  if (!text && json.promptFeedback?.blockReason) throw new Error(`Gemini 拒绝了这张图（${json.promptFeedback.blockReason}）`);
+  if (!text && json.promptFeedback?.blockReason) throw new Error(`Gemini 拒绝了这个请求（${json.promptFeedback.blockReason}）`);
   if (!text && cand?.finishReason && cand.finishReason !== "STOP") throw new Error(`Gemini 没有返回答案（${cand.finishReason}）`);
   return text;
 }
@@ -362,10 +545,6 @@ async function copyText(text) {
   } catch {} // 已经存在就直接用
   const res = await chrome.runtime.sendMessage({ target: "offscreen", type: "copy", text });
   return !!res?.ok;
-}
-
-function openResults() {
-  chrome.tabs.create({ url: chrome.runtime.getURL("result.html") });
 }
 
 function notify(s, title, message) {

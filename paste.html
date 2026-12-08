@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>snap-ask 粘贴白板</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body { width: 380px; font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; color: #1f2937; padding: 14px; }
+    body.window { width: auto; height: 100vh; display: flex; flex-direction: column; }
+    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .top b { font-size: 15px; }
+    select { padding: 4px 6px; border: 1px solid #d1d5db; border-radius: 6px; font: inherit; font-size: 13px; }
+    #board { height: 240px; border: 2px dashed #c7d2fe; border-radius: 12px; background: #f8f7ff;
+             display: flex; align-items: center; justify-content: center; text-align: center;
+             color: #6b7280; outline: none; overflow: hidden; cursor: text; }
+    body.window #board { flex: 1; height: auto; }
+    #board.drag { border-color: #4f46e5; background: #eef2ff; }
+    #board img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    #board kbd { background: #fff; border: 1px solid #d1d5db; border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: 12px; }
+    #status { margin-top: 8px; font-size: 13px; color: #6b7280; min-height: 20px; }
+    #status.ok { color: #16a34a; } #status.err { color: #dc2626; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <b>粘贴白板</b>
+    <label>模式 <select id="mode"></select></label>
+  </div>
+  <div id="board" tabindex="0">
+    <div>
+      按 <kbd>⌘</kbd> <kbd>V</kbd> 粘贴截图或文字<br>
+      <small>也可以把图片拖进来<br>系统截图到剪贴板：<kbd>⌘</kbd><kbd>⇧</kbd><kbd>⌃</kbd><kbd>4</kbd></small>
+    </div>
+  </div>
+  <div id="status"></div>
+  <script src="config.js"></script>
+  <script src="paste.js"></script>
+</body>
+</html>

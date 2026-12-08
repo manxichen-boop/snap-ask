@@ -121,10 +121,56 @@ $("resetModes").onclick = () => {
   scheduleSave(); renderModes();
 };
 
+/* ---------- 截图方式与快捷键 ---------- */
+
+function renderMethods() {
+  const body = $("methods");
+  body.innerHTML = "";
+  METHODS.forEach((m) => {
+    const tr = document.createElement("tr");
+    tr.classList.toggle("off", !S.methods[m.key]);
+    tr.innerHTML = `
+      <td><label class="switch"><input type="checkbox"><span></span></label></td>
+      <td><b></b><div class="desc"></div></td>
+      <td>${m.command ? `<span class="kbd" data-cmd="${m.command}"></span>` : '<span class="desc">右键网页图片</span>'}</td>`;
+    tr.querySelector("b").textContent = m.name;
+    tr.querySelector(".desc").textContent = m.desc;
+    const box = tr.querySelector("input");
+    box.checked = !!S.methods[m.key];
+    box.onchange = () => {
+      S.methods[m.key] = box.checked;
+      if (!box.checked && S.clickAction === m.key) S.clickAction = CLICKABLE.find(k => S.methods[k]) || S.clickAction;
+      scheduleSave(); renderMethods();
+    };
+    body.appendChild(tr);
+  });
+
+  const sel = $("clickAction");
+  sel.innerHTML = "";
+  CLICKABLE.filter(k => S.methods[k]).forEach((k) => {
+    sel.add(new Option(METHODS.find(m => m.key === k).name, k, false, k === S.clickAction));
+  });
+  if (!sel.options.length) sel.add(new Option("（所有截图方式都关了）", ""));
+  sel.disabled = !sel.value;
+  renderShortcuts();
+}
+
+async function renderShortcuts() {
+  const cmds = await chrome.commands.getAll();
+  document.querySelectorAll(".kbd[data-cmd]").forEach((el) => {
+    const key = cmds.find(c => c.name === el.dataset.cmd)?.shortcut;
+    el.textContent = key || "未设置";
+    el.classList.toggle("none", !key);
+  });
+}
+
+$("clickAction").addEventListener("change", () => { S.clickAction = $("clickAction").value; scheduleSave(); });
+window.addEventListener("focus", renderShortcuts);   // 从快捷键页面回来时刷新
+
 /* ---------- 其他设置 ---------- */
 
 function bindGeneral() {
-  ["clickAction", "notifyDuration", "historyLimit"].forEach((k) => {
+  ["notifyDuration", "historyLimit"].forEach((k) => {
     $(k).value = S[k];
     $(k).addEventListener("input", () => {
       S[k] = k === "historyLimit" ? Math.min(200, Math.max(1, Number($(k).value) || 20)) : $(k).value;
@@ -144,5 +190,6 @@ function bindGeneral() {
   fillPresetSelect($("newProfilePreset"));
   renderProfiles();
   renderModes();
+  renderMethods();
   bindGeneral();
 })();

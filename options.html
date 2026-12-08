@@ -36,19 +36,22 @@
   </section>
 
   <section>
-    <h2>截图</h2>
-    <div class="grid">
-      <label>点击扩展图标时
-        <select id="clickAction">
-          <option value="full">截整个页面</option>
-          <option value="region">框选区域</option>
-        </select>
-      </label>
-      <label>快捷键
-        <button id="shortcuts" class="ghost wide">修改快捷键…</button>
-      </label>
+    <div class="section-head">
+      <h2>截图方式与快捷键</h2>
+      <button id="shortcuts" class="ghost">修改快捷键…</button>
     </div>
-    <p class="hint">默认快捷键：Option+Shift+A 截图 · Option+Shift+S 框选 · Option+Shift+M 切换模式</p>
+    <table class="methods">
+      <thead><tr><th>开启</th><th>方式</th><th>快捷键</th></tr></thead>
+      <tbody id="methods"></tbody>
+      <tbody>
+        <tr class="fixed"><td></td><td><b>点击扩展图标</b><div class="desc">用下面选的默认方式</div></td><td><span class="kbd" data-cmd="_execute_action"></span></td></tr>
+        <tr class="fixed"><td></td><td><b>切换模式</b><div class="desc">轮流切换到下一个模式</div></td><td><span class="kbd" data-cmd="next-mode"></span></td></tr>
+      </tbody>
+    </table>
+    <label class="inline">点击扩展图标时
+      <select id="clickAction"></select>
+    </label>
+    <p class="hint">Chrome 只允许在 chrome://extensions/shortcuts 里修改扩展的快捷键，点右上角按钮就能跳过去，改完回到这页会自动刷新。显示“未设置”的方式可以在那里绑定按键。</p>
   </section>
 
   <section>

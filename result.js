@@ -17,13 +17,16 @@ async function render() {
     meta.className = "meta";
     const time = document.createElement("span");
     time.textContent = new Date(h.time).toLocaleString();
+    const source = document.createElement("span");
+    source.className = "tag src"; source.textContent = h.source || "截图";
     const mode = document.createElement("span");
     mode.className = "tag"; mode.textContent = h.mode || "";
     const profile = document.createElement("span");
     profile.textContent = h.profile || "";
     const link = document.createElement("a");
     link.href = h.url || "#"; link.target = "_blank"; link.textContent = h.title || h.url || "";
-    meta.append(time, mode, profile, link);
+    meta.append(time, source, mode, profile);
+    if (h.url || h.title) meta.append(link);
 
     const answer = document.createElement("div");
     answer.className = "answer";
@@ -36,9 +39,10 @@ async function render() {
       copy.textContent = "已复制 ✓";
       setTimeout(() => copy.textContent = "复制答案", 1200);
     });
-    const toggle = button(i === 0 ? "收起截图" : "看截图", "", () => {
+    const what = h.image ? "截图" : "原文";
+    const toggle = button(i === 0 ? `收起${what}` : `看${what}`, "", () => {
       item.classList.toggle("open");
-      toggle.textContent = item.classList.contains("open") ? "收起截图" : "看截图";
+      toggle.textContent = item.classList.contains("open") ? `收起${what}` : `看${what}`;
     });
     const del = button("删除", "danger", async () => {
       const { history = [] } = await chrome.storage.local.get("history");
@@ -46,11 +50,18 @@ async function render() {
     });
     actions.append(copy, toggle, del);
 
-    const img = document.createElement("img");
-    img.loading = "lazy";
-    img.src = h.image;
+    let original;
+    if (h.image) {
+      original = document.createElement("img");
+      original.loading = "lazy";
+      original.src = h.image;
+    } else {
+      original = document.createElement("div");
+      original.className = "question";
+      original.textContent = h.question || "";
+    }
 
-    item.append(meta, answer, actions, img);
+    item.append(meta, answer, actions, original);
     list.appendChild(item);
   });
 }
