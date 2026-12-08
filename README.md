@@ -55,7 +55,7 @@ Chrome 只允许在 `chrome://extensions/shortcuts` 里修改扩展的快捷键�
 | Anthropic | Anthropic | claude-haiku-5-5 |
 | Google Gemini | Gemini 原生 | gemini-3.6-flash（想要更快可以改成 gemini-3.5-flash-lite） |
 | 通义千问 | OpenAI 兼容 | qwen-vl-max |
-| 智谱 | OpenAI 兼容 | glm-4v-flash（免费） |
+| 智谱 | OpenAI 兼容 | glm-4.6v-flash（免费） |
 | 自定义 | OpenAI 兼容 | — |
 
 ## 限制

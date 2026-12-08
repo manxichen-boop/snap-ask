@@ -100,10 +100,17 @@
           </select>
         </label>
         <label>API 地址<input data-k="baseUrl" placeholder="https://..."></label>
-        <label>模型（要支持图片）<input data-k="model"></label>
+        <label>API Key
+          <div class="key"><input data-k="apiKey" type="password" placeholder="只保存在本机浏览器里"><button class="show ghost">显示</button></div>
+        </label>
       </div>
-      <label>API Key
-        <div class="key"><input data-k="apiKey" type="password" placeholder="只保存在本机浏览器里"><button class="show ghost">显示</button></div>
+      <label>模型
+        <div class="model-row">
+          <select class="model-select" hidden></select>
+          <input data-k="model" placeholder="填好 API Key 后会自动列出可用模型">
+          <button class="refresh ghost" title="重新获取模型列表">↻</button>
+        </div>
+        <div class="model-status"></div>
       </label>
     </div>
   </template>

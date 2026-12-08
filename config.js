@@ -4,7 +4,7 @@ const PRESETS = {
   anthropic: { label: "Anthropic (Claude)",  format: "anthropic", baseUrl: "https://api.anthropic.com",                          model: "claude-haiku-5-5" },
   gemini:    { label: "Google Gemini",       format: "gemini",    baseUrl: "https://generativelanguage.googleapis.com",          model: "gemini-3.6-flash" },
   qwen:      { label: "通义千问（阿里百炼）",   format: "openai",    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",  model: "qwen-vl-max" },
-  zhipu:     { label: "智谱 GLM",             format: "openai",    baseUrl: "https://open.bigmodel.cn/api/paas/v4",               model: "glm-4v-flash" },
+  zhipu:     { label: "智谱 GLM",             format: "openai",    baseUrl: "https://open.bigmodel.cn/api/paas/v4",               model: "glm-4.6v-flash" },
   custom:    { label: "自定义（OpenAI 兼容）",  format: "openai",    baseUrl: "",                                                   model: "" }
 };
 

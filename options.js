@@ -49,6 +49,8 @@ function renderProfiles() {
       });
     });
 
+    setupModelPicker(el, p);
+
     const keyInput = el.querySelector('[data-k="apiKey"]');
     el.querySelector(".show").onclick = (e) => {
       const hidden = keyInput.type === "password";
@@ -64,6 +66,114 @@ function renderProfiles() {
     };
     box.appendChild(el);
   });
+}
+
+/* ---------- 自动获取模型列表 ---------- */
+
+const modelCache = new Map();   // 缓存键：格式|地址|Key → { models } 或 { error }
+
+function setupModelPicker(el, p) {
+  const sel = el.querySelector(".model-select");
+  const input = el.querySelector('[data-k="model"]');
+  const status = el.querySelector(".model-status");
+  let timer;
+
+  const say = (text, cls = "") => { status.textContent = text; status.className = "model-status " + cls; };
+  const manual = () => { sel.hidden = true; input.hidden = false; };
+
+  function show(models) {
+    sel.innerHTML = "";
+    if (!p.model || !models.includes(p.model)) {
+      // 当前没有模型或模型不在列表里：优先用预设的默认模型，否则选第一个
+      const preset = PRESETS[p.provider]?.model;
+      const pick = !p.model && models.includes(preset) ? preset : (!p.model ? models[0] : null);
+      if (pick) { p.model = pick; input.value = pick; scheduleSave(); }
+    }
+    if (p.model && !models.includes(p.model)) sel.add(new Option(`${p.model}（不在列表里）`, p.model));
+    models.forEach(m => sel.add(new Option(m, m)));
+    sel.add(new Option("✎ 手动输入…", "__manual"));
+    sel.value = p.model;
+    sel.hidden = false; input.hidden = true;
+    const bad = !models.includes(p.model);
+    say(bad ? `当前模型不在这个 Key 的可用列表里，可能会报错` : `✓ Key 有效，找到 ${models.length} 个可用模型`, bad ? "warn" : "ok");
+  }
+
+  async function load(force = false) {
+    if (!p.apiKey || !p.baseUrl) { manual(); say(p.apiKey ? "" : "填好 API Key 后会自动获取模型列表"); return; }
+    const key = `${p.format}|${p.baseUrl}|${p.apiKey}`;
+    if (force) modelCache.delete(key);
+    if (!modelCache.has(key)) {
+      say("正在获取模型列表…");
+      try { modelCache.set(key, { models: await fetchModels(p) }); }
+      catch (e) { modelCache.set(key, { error: e.message }); }
+    }
+    if (`${p.format}|${p.baseUrl}|${p.apiKey}` !== key) return;   // 等待期间用户又改了
+    const r = modelCache.get(key);
+    if (r.error) { manual(); say(r.error, "err"); }
+    else if (!r.models.length) { manual(); say("没有找到能看图的模型，请手动填写", "warn"); }
+    else show(r.models);
+  }
+
+  sel.onchange = () => {
+    if (sel.value === "__manual") { manual(); input.focus(); input.select(); say("手动输入模型名，要和服务商文档里的一字不差"); return; }
+    p.model = input.value = sel.value;
+    scheduleSave();
+    say(`✓ 已选择 ${p.model}`, "ok");
+  };
+  el.querySelector(".refresh").onclick = (e) => { e.preventDefault(); load(true); };
+  ["apiKey", "baseUrl", "format"].forEach(k => {
+    el.querySelector(`[data-k="${k}"]`).addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(load, 700);
+    });
+  });
+  load();
+}
+
+// 向服务商查询这个 Key 能用的模型，只保留能看图、能对话的
+async function fetchModels(p) {
+  const base = p.baseUrl.replace(/\/+$/, "");
+  let url, headers = {};
+  if (p.format === "gemini") {
+    url = `${base}/v1beta/models?pageSize=1000`;
+    headers["x-goog-api-key"] = p.apiKey;
+  } else if (p.format === "anthropic") {
+    url = `${base}/v1/models?limit=1000`;
+    Object.assign(headers, { "x-api-key": p.apiKey, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" });
+  } else {
+    url = `${base}/models`;
+    headers.authorization = `Bearer ${p.apiKey}`;
+  }
+
+  let res;
+  try {
+    res = await fetch(url, { headers });
+  } catch {
+    throw new Error("连不上这个 API 地址，检查地址和网络");
+  }
+  if (res.status === 401 || res.status === 403) throw new Error("✗ API Key 无效或没有权限");
+  if (res.status === 400) {
+    const t = await res.text();
+    throw new Error(/key/i.test(t) ? "✗ API Key 无效" : "请求出错：" + t.slice(0, 120));
+  }
+  if (res.status === 404) throw new Error("这个服务商不提供模型列表，请手动填写模型名");
+  if (!res.ok) throw new Error(`获取失败（HTTP ${res.status}），请手动填写`);
+  const json = await res.json();
+
+  const skip = /embed|tts|whisper|dall-e|moderation|audio|realtime|transcri|translate|davinci|babbage|imagen|image-gen|-image|sora|veo|live|robotics|computer-use|aqa|search|rerank/i;
+  let ids;
+  if (p.format === "gemini") {
+    ids = (json.models || [])
+      .filter(m => (m.supportedGenerationMethods || []).includes("generateContent"))
+      .map(m => m.name.replace(/^models\//, ""))
+      .filter(id => id.startsWith("gemini"));
+  } else {
+    ids = (json.data || []).filter(m => {
+      const inputs = m.architecture?.input_modalities;      // OpenRouter 会标明输入类型
+      return !inputs || inputs.includes("image");
+    }).map(m => m.id);
+  }
+  return [...new Set(ids.filter(id => id && !skip.test(id)))].sort();
 }
 
 $("addProfile").onclick = () => {
