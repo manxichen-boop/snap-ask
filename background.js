@@ -1,6 +1,5 @@
 importScripts("config.js");
 
-const TIMEOUT_MS = 60_000;
 const LONG_MAX_SCREENS = 8;        // 长截图最多拼几屏
 const LONG_MAX_W = 1600, LONG_MAX_H = 8000;
 const IMAGE_MAX_SIDE = 2400;       // 粘贴 / 网页图片的最长边
@@ -45,8 +44,30 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   } else if (msg?.type === "run") {   // 面板上的截图按钮
     currentPageTab().then(tab => run(tab, msg.how));
     sendResponse({ ok: true });
+  } else if (msg?.type === "test") {  // 设置页的“测试”按钮
+    testProfile(msg.profile).then(sendResponse);
+    return true;                      // 异步回复
   }
 });
+
+// 画一张写着数字的小图，让模型读出来，能同时验证 Key、模型名和看图能力
+async function testProfile(profile) {
+  const canvas = new OffscreenCanvas(160, 80);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 160, 80);
+  ctx.fillStyle = "#000"; ctx.font = "bold 48px sans-serif"; ctx.fillText("42", 50, 58);
+  const image = await blobToDataUrl(await canvas.convertToBlob({ type: "image/jpeg", quality: 0.9 }));
+  const mode = { prompt: "图片里写的数字是多少？只回答数字。", maxTokens: 1000 };
+  const t0 = Date.now();
+  const s = await loadSettings();
+  try {
+    const answer = (await analyze(profile, mode, { image }, { fast: s.geminiFast, timeoutSec: Number(s.timeoutSec) || 60 })).trim();
+    if (!answer) return { ok: false, error: "调用成功但没有返回内容，试着把模式的“最多输出 tokens”调大" };
+    return { ok: true, answer, ms: Date.now() - t0 };
+  } catch (e) {
+    return { ok: false, error: friendlyError(e) };
+  }
+}
 
 // 用户正在看的网页标签（跳过面板窗口自己）
 async function currentPageTab() {
@@ -156,12 +177,14 @@ async function run(tab, how, extra = {}) {
     if (!input) return;                       // 用户取消了框选
 
     setBadge("…", "#4f46e5");
-    const { answer, profile } = await askWithFallback(s, order, mode, input);
+    const t0 = Date.now();
+    const { answer, profile } = await askWithFallback(s, order, mode, input, how === "fullpage");
+    const secs = ((Date.now() - t0) / 1000).toFixed(1);
     const text = answer.trim() || "（AI 没有返回内容）";
 
     await saveHistory(s, {
       id: uid(), time: Date.now(), title: tab.title || "", url: tab.url || "",
-      source: SOURCE_LABEL[how] || how, mode: mode.name, profile: profile.name,
+      source: SOURCE_LABEL[how] || how, mode: mode.name, profile: `${profile.name} · ${profile.model} · ${secs} 秒`,
       answer: text, image: input.image || null, question: input.text || null
     });
 
@@ -169,7 +192,7 @@ async function run(tab, how, extra = {}) {
     if (s.autoCopy) copied = await copyText(text).catch(() => false);
 
     const switched = profile.id !== order[0].id ? ` · 已改用 ${profile.name}` : "";
-    notify(s, `${mode.name}${switched}${copied ? " · 已复制" : ""}`, text);
+    notify(s, `${mode.name}${switched} · ${secs} 秒${copied ? " · 已复制" : ""}`, text);
     setBadge("✓", "#16a34a");
   } catch (err) {
     console.error(err);
@@ -219,12 +242,13 @@ function orderedProfiles(s) {
   return active ? [active, ...usable.filter(p => p !== active)] : usable;
 }
 
-async function askWithFallback(s, order, mode, input) {
+async function askWithFallback(s, order, mode, input, keepSize = false) {
   const list = s.fallback ? order : order.slice(0, 1);
+  const opts = { fast: s.geminiFast, timeoutSec: Number(s.timeoutSec) || 60, keepSize };
   const errors = [];
   for (const profile of list) {
     try {
-      return { answer: await analyze(profile, mode, input), profile };
+      return { answer: await analyze(profile, mode, input, opts), profile };
     } catch (e) {
       errors.push(list.length > 1 ? `${profile.name}：${friendlyError(e)}` : friendlyError(e));
     }
@@ -407,7 +431,7 @@ async function getSelectedText(tab, info) {
 }
 
 // 读入任意图片（网址或 data URL），统一转成 JPEG 并限制尺寸
-async function loadImage(src, fetchOpts = {}) {
+async function loadImage(src, fetchOpts = {}, maxSide = IMAGE_MAX_SIDE) {
   let blob;
   try {
     const res = await fetch(src, fetchOpts);
@@ -422,7 +446,7 @@ async function loadImage(src, fetchOpts = {}) {
   } catch {
     throw new Error("这种图片格式读不了（比如 SVG），请改用框选截图。");
   }
-  const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
   const w = Math.max(1, Math.round(bmp.width * scale)), h = Math.max(1, Math.round(bmp.height * scale));
   const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext("2d");
@@ -448,15 +472,20 @@ function buildPrompt(mode, input) {
   return `${mode.prompt}\n\n（这次没有截图，题目是下面这段文字。）\n\n${input.text}`;
 }
 
-async function analyze(profile, mode, input) {
+async function analyze(profile, mode, input, opts = {}) {
   const base = profile.baseUrl.replace(/\/+$/, "");
   const maxTokens = Number(mode.maxTokens) || 800;
   const prompt = buildPrompt(mode, input);
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), (opts.timeoutSec || 60) * 1000);
 
   try {
-    if (profile.format === "gemini") return await callGemini(base, profile, prompt, input.image, ctrl.signal);
+    if (profile.format === "gemini") {
+      let image = input.image;
+      // 速度优先：截图最长边压到 1280 像素，图片越小，Gemini 读得越快（长截图除外，压了会看不清字）
+      if (opts.fast && image && !opts.keepSize) image = await loadImage(image, {}, 1280);
+      return await callGemini(base, profile, prompt, image, ctrl.signal, opts.fast);
+    }
 
     if (profile.format === "anthropic") {
       const content = [{ type: "text", text: prompt }];
@@ -495,24 +524,36 @@ async function analyze(profile, mode, input) {
 }
 
 // Google Gemini 原生接口（generateContent）
-async function callGemini(base, profile, prompt, image, signal) {
+// Gemini 默认会先“思考”再回答，这是变慢的主要原因。按顺序尝试更省思考的设置，
+// 模型不支持某个设置时（返回 400）就换下一个，并记住哪个能用，下次直接用。
+const GEMINI_FAST = [
+  { thinkingConfig: { thinkingLevel: "minimal" } },   // Gemini 3 Flash / Flash-Lite：几乎不思考
+  { thinkingConfig: { thinkingLevel: "low" } },       // Gemini 3 Pro 最低只能到 low
+  { thinkingConfig: { thinkingBudget: 0 } },          // Gemini 2.5 Flash：关闭思考
+  {}                                                  // 都不支持就用默认
+];
+const GEMINI_NORMAL = [{ thinkingConfig: { thinkingLevel: "low" } }, {}];
+const geminiConfigIndex = new Map();                  // 模型 → 能用的设置序号
+
+async function callGemini(base, profile, prompt, image, signal, fast) {
   const url = `${base}/v1beta/models/${encodeURIComponent(profile.model)}:generateContent`;
   const parts = [{ text: prompt }];
   if (image) parts.push({ inline_data: { mime_type: "image/jpeg", data: image.split(",")[1] } });
-  const body = (withThinking) => JSON.stringify({
-    contents: [{ role: "user", parts }],
-    // 思考型模型的思考也算输出 token，所以不设输出上限，只把思考强度调低以加快速度
-    generationConfig: withThinking ? { thinkingConfig: { thinkingLevel: "low" } } : {}
-  });
-  const send = (withThinking) => fetch(url, {
-    method: "POST",
-    signal,
-    headers: { "content-type": "application/json", "x-goog-api-key": profile.apiKey },
-    body: body(withThinking)
-  });
+  const configs = fast ? GEMINI_FAST : GEMINI_NORMAL;
+  const cacheKey = `${fast}|${profile.model}`;
 
-  let res = await send(true);
-  if (res.status === 400 && /thinking/i.test(await res.clone().text())) res = await send(false);
+  let res;
+  for (let i = geminiConfigIndex.get(cacheKey) ?? 0; i < configs.length; i++) {
+    res = await fetch(url, {
+      method: "POST",
+      signal,
+      headers: { "content-type": "application/json", "x-goog-api-key": profile.apiKey },
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: configs[i] })
+    });
+    if (res.status === 400 && i < configs.length - 1 && /thinking|budget|level/i.test(await res.clone().text())) continue;
+    if (res.ok) geminiConfigIndex.set(cacheKey, i);
+    break;
+  }
   const json = await readJson(res);
 
   const cand = json.candidates?.[0];
@@ -534,7 +575,7 @@ async function readJson(res) {
 }
 
 function friendlyError(err) {
-  if (err.name === "AbortError") return "请求超时（60 秒）";
+  if (err.name === "AbortError") return "请求超时：可以在设置里打开 Gemini 速度优先、换成 Flash-Lite 模型，或者把超时时间调长";
   const m = String(err.message || err);
   if (/HTTP 40[13]/.test(m)) return "API Key 无效或没有权限 · " + m;
   if (/Failed to fetch/i.test(m)) return "连不上 API 地址，检查网络或地址是否填对";

@@ -95,8 +95,27 @@ function setupModelPicker(el, p) {
     sel.value = p.model;
     sel.hidden = false; input.hidden = true;
     const bad = !models.includes(p.model);
-    say(bad ? `当前模型不在这个 Key 的可用列表里，可能会报错` : `✓ Key 有效，找到 ${models.length} 个可用模型`, bad ? "warn" : "ok");
+    say(bad ? "Key 有效，但服务商返回的列表里没有这个模型（有些服务商的列表不完整），点“测试”确认能不能用"
+            : `✓ Key 有效，找到 ${models.length} 个可用模型`, bad ? "warn" : "ok");
   }
+
+  // 用一张小图片真实调用一次
+  el.querySelector(".test").onclick = async (e) => {
+    e.preventDefault();
+    if (!p.apiKey || !p.baseUrl || !p.model) return say("先填好 API 地址、Key 和模型", "err");
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    say(`正在用 ${p.model} 测试…`);
+    try {
+      const r = await chrome.runtime.sendMessage({ type: "test", profile: { ...p } });
+      if (r?.ok) say(`✓ 测试成功（${(r.ms / 1000).toFixed(1)} 秒）：${r.answer.slice(0, 60)}`, "ok");
+      else say("✗ 测试失败：" + (r?.error || "后台没有响应，请在 chrome://extensions 刷新插件"), "err");
+    } catch (err) {
+      say("✗ 测试失败：" + err.message, "err");
+    } finally {
+      btn.disabled = false;
+    }
+  };
 
   async function load(force = false) {
     if (!p.apiKey || !p.baseUrl) { manual(); say(p.apiKey ? "" : "填好 API Key 后会自动获取模型列表"); return; }
@@ -270,14 +289,14 @@ window.addEventListener("focus", renderShortcuts);   // 从快捷键页面回来
 /* ---------- 其他设置 ---------- */
 
 function bindGeneral() {
-  ["notifyDuration", "historyLimit"].forEach((k) => {
+  ["notifyDuration", "historyLimit", "timeoutSec"].forEach((k) => {
     $(k).value = S[k];
     $(k).addEventListener("input", () => {
-      S[k] = k === "historyLimit" ? Math.min(200, Math.max(1, Number($(k).value) || 20)) : $(k).value;
+      S[k] = k === "historyLimit" ? Math.min(200, Math.max(1, Number($(k).value) || 20)) : k === "timeoutSec" ? Number($(k).value) : $(k).value;
       scheduleSave();
     });
   });
-  ["fallback", "silent", "autoCopy"].forEach((k) => {
+  ["fallback", "geminiFast", "silent", "autoCopy"].forEach((k) => {
     $(k).checked = !!S[k];
     $(k).addEventListener("change", () => { S[k] = $(k).checked; scheduleSave(); });
   });

@@ -21,6 +21,12 @@
       </div>
     </div>
     <label class="check"><input type="checkbox" id="fallback"> 当前配置失败时，依次尝试其他配置</label>
+    <label class="check"><input type="checkbox" id="geminiFast"> Gemini 速度优先（让模型几乎不“思考”，截图压缩到 1280 像素）</label>
+    <label class="check">每次请求最多等
+      <select id="timeoutSec" style="width:auto;margin:0">
+        <option value="30">30 秒</option><option value="60">60 秒</option><option value="90">90 秒</option><option value="120">120 秒</option>
+      </select>
+    </label>
     <div id="profiles"></div>
   </section>
 
@@ -109,6 +115,7 @@
           <select class="model-select" hidden></select>
           <input data-k="model" placeholder="填好 API Key 后会自动列出可用模型">
           <button class="refresh ghost" title="重新获取模型列表">↻</button>
+          <button class="test" title="用一张小图片真的调用一次，看这套配置能不能用">测试</button>
         </div>
         <div class="model-status"></div>
       </label>

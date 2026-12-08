@@ -34,6 +34,8 @@ const DEFAULT_SETTINGS = {
   profiles: [],             // [{ id, name, provider, format, baseUrl, model, apiKey }]
   activeProfileId: "",
   fallback: true,           // 当前配置失败时依次尝试其他配置
+  geminiFast: true,         // Gemini 速度优先：减少思考、压缩截图
+  timeoutSec: 60,           // 每次请求最多等多少秒
   modes: DEFAULT_MODES,
   activeModeId: "answer",
   notifyDuration: "system", // system 系统默认 | sticky 一直停留 | "5" / "10" / "20" 秒后消失
