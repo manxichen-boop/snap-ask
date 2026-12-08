@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>snap-ask 结果</title>
+  <style>
+    body { font: 15px/1.7 -apple-system, "PingFang SC", sans-serif; max-width: 860px; margin: 32px auto; padding: 0 20px; color: #1f2937; }
+    .meta { color: #6b7280; font-size: 13px; }
+    .answer { white-space: pre-wrap; background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 10px; padding: 16px; font-size: 17px; }
+    img { max-width: 100%; border: 1px solid #e5e7eb; border-radius: 8px; margin-top: 16px; }
+    button { padding: 6px 14px; border: 0; border-radius: 6px; background: #4f46e5; color: #fff; cursor: pointer; margin: 10px 0; }
+  </style>
+</head>
+<body>
+  <h2>最近一次结果</h2>
+  <div class="meta" id="meta"></div>
+  <button id="copy">复制答案</button>
+  <div class="answer" id="answer">还没有结果。</div>
+  <img id="shot" alt="" hidden>
+  <script src="result.js"></script>
+</body>
+</html>

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>snap-ask 设置</title>
+  <style>
+    body { font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; max-width: 560px; margin: 40px auto; padding: 0 20px; color: #1f2937; }
+    h1 { font-size: 20px; margin-bottom: 4px; }
+    .sub { color: #6b7280; margin-top: 0; }
+    label { display: block; font-weight: 600; margin: 16px 0 6px; }
+    input, select, textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
+    textarea { min-height: 90px; resize: vertical; }
+    .hint { color: #6b7280; font-size: 12px; margin-top: 4px; }
+    .row { display: flex; gap: 12px; } .row > div { flex: 1; }
+    button { margin-top: 20px; padding: 9px 20px; border: 0; border-radius: 8px; background: #4f46e5; color: #fff; font: inherit; cursor: pointer; }
+    button.secondary { background: #e5e7eb; color: #111827; margin-left: 8px; }
+    #status { margin-left: 10px; color: #16a34a; }
+  </style>
+</head>
+<body>
+  <h1>snap-ask 设置</h1>
+  <p class="sub">点击扩展图标（或按 Alt+Shift+A）→ 截取当前页面 → AI 回答 → 通知显示答案。</p>
+
+  <label for="provider">服务商</label>
+  <select id="provider"></select>
+
+  <label for="baseUrl">API 地址</label>
+  <input id="baseUrl" placeholder="https://api.openai.com/v1">
+  <div class="hint">OpenAI 兼容格式填到 /v1 这一级（会自动拼 /chat/completions）。</div>
+
+  <div class="row">
+    <div>
+      <label for="format">接口格式</label>
+      <select id="format">
+        <option value="openai">OpenAI 兼容</option>
+        <option value="anthropic">Anthropic</option>
+      </select>
+    </div>
+    <div>
+      <label for="model">模型</label>
+      <input id="model" placeholder="必须支持图片输入">
+    </div>
+  </div>
+
+  <label for="apiKey">API Key</label>
+  <input id="apiKey" type="password" placeholder="sk-...">
+  <div class="hint">只保存在你自己的浏览器里，不会上传到别处。</div>
+
+  <label for="prompt">提示词</label>
+  <textarea id="prompt"></textarea>
+
+  <label for="maxTokens">最大输出长度（tokens）</label>
+  <input id="maxTokens" type="number" min="50" max="4000">
+
+  <button id="save">保存</button>
+  <button id="reset" class="secondary">恢复默认提示词</button>
+  <span id="status"></span>
+
+  <script src="config.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>
