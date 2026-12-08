@@ -1,66 +1,265 @@
 importScripts("config.js");
 
 const TIMEOUT_MS = 60_000;
+let busy = false;
+
+/* ---------------- 入口：图标、右键菜单、快捷键 ---------------- */
 
 chrome.action.onClicked.addListener(async (tab) => {
-  const cfg = { ...DEFAULTS, ...(await chrome.storage.sync.get(null)) };
+  const s = await loadSettings();
+  run(tab, s.clickAction);
+});
 
-  if (!cfg.apiKey || !cfg.baseUrl || !cfg.model) {
-    notify("还没配置 API", "请在设置页填写 API Key、地址和模型。");
-    chrome.runtime.openOptionsPage();
-    return;
-  }
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  tab = tab || (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  if (command === "capture-region") return run(tab, "region");
+  if (command === "next-mode") return cycleMode();
+});
 
-  setBadge("…", "#4f46e5");
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  const id = String(info.menuItemId);
+  if (id === "cap:full") return run(tab, "full");
+  if (id === "cap:region") return run(tab, "region");
+  if (id === "history") return openResults();
+  if (id === "settings") return chrome.runtime.openOptionsPage();
+  if (id.startsWith("mode:")) return updateSettings(s => { s.activeModeId = id.slice(5); });
+  if (id.startsWith("profile:")) return updateSettings(s => { s.activeProfileId = id.slice(8); });
+});
+
+chrome.notifications.onClicked.addListener((id) => {
+  chrome.notifications.clear(id);
+  openResults();
+});
+
+chrome.runtime.onInstalled.addListener(() => buildMenus());
+chrome.runtime.onStartup.addListener(() => buildMenus());
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.settings) buildMenus();
+});
+
+/* ---------------- 右键菜单（扩展图标上） ---------------- */
+
+let menuChain = Promise.resolve();
+function buildMenus() {
+  menuChain = menuChain.then(async () => {
+    const s = await loadSettings();
+    await chrome.contextMenus.removeAll();
+    const add = (o) => chrome.contextMenus.create({ contexts: ["action"], ...o }, () => void chrome.runtime.lastError);
+
+    add({ id: "cap:region", title: "框选区域截图" });
+    add({ id: "cap:full", title: "截整个页面" });
+
+    add({ id: "modes", title: `模式：${s.modes.find(m => m.id === s.activeModeId)?.name}` });
+    s.modes.forEach(m => add({ id: "mode:" + m.id, parentId: "modes", type: "radio", title: m.name, checked: m.id === s.activeModeId }));
+
+    const active = s.profiles.find(p => p.id === s.activeProfileId);
+    add({ id: "profiles", title: `API：${active ? active.name : "未配置"}` });
+    if (s.profiles.length) {
+      s.profiles.forEach(p => add({ id: "profile:" + p.id, parentId: "profiles", type: "radio", title: p.name, checked: p.id === s.activeProfileId }));
+    } else {
+      add({ id: "settings", parentId: "profiles", title: "去设置页添加…" });
+    }
+
+    add({ id: "history", title: "历史记录" });
+  }).catch(console.error);
+  return menuChain;
+}
+
+async function updateSettings(fn) {
+  const s = await loadSettings();
+  fn(s);
+  await saveSettings(s);
+}
+
+async function cycleMode() {
+  const s = await loadSettings();
+  const i = s.modes.findIndex(m => m.id === s.activeModeId);
+  const next = s.modes[(i + 1) % s.modes.length];
+  s.activeModeId = next.id;
+  await saveSettings(s);
+  notify({ ...s, notifyDuration: "3" }, "已切换模式", next.name);
+}
+
+/* ---------------- 主流程 ---------------- */
+
+async function run(tab, how) {
+  if (busy || !tab) return;
+  busy = true;
   try {
-    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 });
-    const answer = (await analyze(cfg, dataUrl)).trim();
+    const s = await loadSettings();
+    const mode = s.modes.find(m => m.id === s.activeModeId);
+    const order = orderedProfiles(s);
 
-    await chrome.storage.local.set({
-      last: { answer, time: Date.now(), title: tab.title || "", url: tab.url || "", image: dataUrl }
+    if (!order.length) {
+      notify(s, "还没配置 API", "请在设置页添加至少一个 API 配置。");
+      chrome.runtime.openOptionsPage();
+      return;
+    }
+
+    // 先截图，再弹框选层，这样框选层不会出现在截图里
+    let image;
+    try {
+      image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 85 });
+    } catch (e) {
+      throw new Error("这个页面不能截图（比如 chrome:// 页面或扩展商店）。");
+    }
+
+    if (how === "region") {
+      const rect = await pickRegion(tab.id);
+      if (!rect) return;                 // 按了 Esc 或框太小
+      image = await cropImage(image, rect);
+    }
+
+    setBadge("…", "#4f46e5");
+    const { answer, profile } = await askWithFallback(s, order, mode, image);
+    const text = answer.trim() || "（AI 没有返回内容）";
+
+    await saveHistory(s, {
+      id: uid(), time: Date.now(), title: tab.title || "", url: tab.url || "",
+      mode: mode.name, profile: profile.name, answer: text, image
     });
 
-    notify("答案", answer || "（AI 没有返回内容）");
+    let copied = false;
+    if (s.autoCopy) copied = await copyText(text).catch(() => false);
+
+    const switched = profile.id !== order[0].id ? ` · 已改用 ${profile.name}` : "";
+    notify(s, `${mode.name}${switched}${copied ? " · 已复制" : ""}`, text);
     setBadge("✓", "#16a34a");
   } catch (err) {
     console.error(err);
-    notify("分析失败", friendlyError(err));
+    const s = await loadSettings();
+    notify(s, "分析失败", err.message || String(err));
     setBadge("!", "#dc2626");
   } finally {
+    busy = false;
     setTimeout(() => chrome.action.setBadgeText({ text: "" }), 4000);
   }
-});
+}
 
-// 点击通知 → 打开结果页（截图 + 完整答案）
-chrome.notifications.onClicked.addListener((id) => {
-  chrome.notifications.clear(id);
-  chrome.tabs.create({ url: chrome.runtime.getURL("result.html") });
-});
+function orderedProfiles(s) {
+  const usable = s.profiles.filter(p => p.apiKey && p.baseUrl && p.model);
+  const active = usable.find(p => p.id === s.activeProfileId);
+  return active ? [active, ...usable.filter(p => p !== active)] : usable;
+}
 
-async function analyze(cfg, dataUrl) {
-  const base = cfg.baseUrl.replace(/\/+$/, "");
+async function askWithFallback(s, order, mode, image) {
+  const list = s.fallback ? order : order.slice(0, 1);
+  const errors = [];
+  for (const profile of list) {
+    try {
+      return { answer: await analyze(profile, mode, image), profile };
+    } catch (e) {
+      errors.push(list.length > 1 ? `${profile.name}：${friendlyError(e)}` : friendlyError(e));
+    }
+  }
+  throw new Error(errors.join("\n"));
+}
+
+/* ---------------- 框选区域 ---------------- */
+
+async function pickRegion(tabId) {
+  let res;
+  try {
+    [res] = await chrome.scripting.executeScript({ target: { tabId }, func: regionPicker });
+  } catch {
+    throw new Error("这个页面不能框选，请改用整页截图。");
+  }
+  return res?.result || null;
+}
+
+// 注入到网页里执行：画一个遮罩层，让用户拖框，返回框的位置
+function regionPicker() {
+  return new Promise((resolve) => {
+    const root = document.createElement("div");
+    root.style.cssText = "position:fixed;inset:0;z-index:2147483647;cursor:crosshair;background:rgba(0,0,0,.3);user-select:none;";
+    const box = document.createElement("div");
+    box.style.cssText = "position:fixed;display:none;border:2px solid #6366f1;box-shadow:0 0 0 100vmax rgba(0,0,0,.3);pointer-events:none;";
+    const tip = document.createElement("div");
+    tip.textContent = "拖动鼠标选择区域 · Esc 取消";
+    tip.style.cssText = "position:fixed;top:16px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:8px;background:#111827;color:#fff;font:13px -apple-system,sans-serif;pointer-events:none;";
+    root.append(box, tip);
+    document.documentElement.appendChild(root);
+
+    let sx = 0, sy = 0, dragging = false;
+    const rectFrom = (e) => ({
+      x: Math.min(sx, e.clientX), y: Math.min(sy, e.clientY),
+      w: Math.abs(e.clientX - sx), h: Math.abs(e.clientY - sy)
+    });
+    const draw = (r) => Object.assign(box.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px" });
+    const finish = (result) => {
+      root.remove();
+      document.removeEventListener("keydown", onKey, true);
+      resolve(result);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(null); }
+    };
+    document.addEventListener("keydown", onKey, true);
+
+    root.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      dragging = true; sx = e.clientX; sy = e.clientY;
+      tip.remove();
+      root.style.background = "transparent";
+      box.style.display = "block";
+      draw({ x: sx, y: sy, w: 0, h: 0 });
+    });
+    root.addEventListener("mousemove", (e) => { if (dragging) draw(rectFrom(e)); });
+    root.addEventListener("mouseup", (e) => {
+      if (!dragging) return;
+      const r = rectFrom(e);
+      if (r.w < 8 || r.h < 8) return finish(null);
+      finish({ ...r, vw: window.innerWidth, vh: window.innerHeight });
+    });
+  });
+}
+
+async function cropImage(dataUrl, r) {
+  const bmp = await createImageBitmap(await (await fetch(dataUrl)).blob());
+  const kx = bmp.width / r.vw, ky = bmp.height / r.vh;   // 截图像素 / 网页 CSS 像素
+  const w = Math.max(1, Math.round(r.w * kx)), h = Math.max(1, Math.round(r.h * ky));
+  const canvas = new OffscreenCanvas(w, h);
+  canvas.getContext("2d").drawImage(bmp, r.x * kx, r.y * ky, r.w * kx, r.h * ky, 0, 0, w, h);
+  return blobToDataUrl(await canvas.convertToBlob({ type: "image/jpeg", quality: 0.9 }));
+}
+
+async function blobToDataUrl(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:${blob.type};base64,${btoa(bin)}`;
+}
+
+/* ---------------- 调用 AI ---------------- */
+
+async function analyze(profile, mode, dataUrl) {
+  const base = profile.baseUrl.replace(/\/+$/, "");
+  const maxTokens = Number(mode.maxTokens) || 800;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const b64 = dataUrl.split(",")[1];
 
   try {
-    if (cfg.format === "anthropic") {
+    if (profile.format === "gemini") return await callGemini(base, profile, mode.prompt, dataUrl, ctrl.signal);
+
+    if (profile.format === "anthropic") {
       const res = await fetch(`${base}/v1/messages`, {
         method: "POST",
         signal: ctrl.signal,
         headers: {
           "content-type": "application/json",
-          "x-api-key": cfg.apiKey,
+          "x-api-key": profile.apiKey,
           "anthropic-version": "2023-06-01",
           "anthropic-dangerous-direct-browser-access": "true"
         },
         body: JSON.stringify({
-          model: cfg.model,
-          max_tokens: Number(cfg.maxTokens) || 300,
+          model: profile.model,
+          max_tokens: maxTokens,
           messages: [{
             role: "user",
             content: [
-              { type: "image", source: { type: "base64", media_type: "image/jpeg", data: dataUrl.split(",")[1] } },
-              { type: "text", text: cfg.prompt }
+              { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
+              { type: "text", text: mode.prompt }
             ]
           }]
         })
@@ -73,14 +272,14 @@ async function analyze(cfg, dataUrl) {
     const res = await fetch(`${base}/chat/completions`, {
       method: "POST",
       signal: ctrl.signal,
-      headers: { "content-type": "application/json", "authorization": `Bearer ${cfg.apiKey}` },
+      headers: { "content-type": "application/json", "authorization": `Bearer ${profile.apiKey}` },
       body: JSON.stringify({
-        model: cfg.model,
-        max_tokens: Number(cfg.maxTokens) || 300,
+        model: profile.model,
+        max_tokens: maxTokens,
         messages: [{
           role: "user",
           content: [
-            { type: "text", text: cfg.prompt },
+            { type: "text", text: mode.prompt },
             { type: "image_url", image_url: { url: dataUrl } }
           ]
         }]
@@ -94,10 +293,42 @@ async function analyze(cfg, dataUrl) {
   }
 }
 
+// Google Gemini 原生接口（generateContent）
+async function callGemini(base, profile, prompt, dataUrl, signal) {
+  const url = `${base}/v1beta/models/${encodeURIComponent(profile.model)}:generateContent`;
+  const body = (withThinking) => JSON.stringify({
+    contents: [{
+      role: "user",
+      parts: [
+        { text: prompt },
+        { inline_data: { mime_type: "image/jpeg", data: dataUrl.split(",")[1] } }
+      ]
+    }],
+    // 思考型模型的思考也算输出 token，所以不设输出上限，只把思考强度调低以加快速度
+    generationConfig: withThinking ? { thinkingConfig: { thinkingLevel: "low" } } : {}
+  });
+  const send = (withThinking) => fetch(url, {
+    method: "POST",
+    signal,
+    headers: { "content-type": "application/json", "x-goog-api-key": profile.apiKey },
+    body: body(withThinking)
+  });
+
+  let res = await send(true);
+  if (res.status === 400 && /thinking/i.test(await res.clone().text())) res = await send(false);
+  const json = await readJson(res);
+
+  const cand = json.candidates?.[0];
+  const text = (cand?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join("\n");
+  if (!text && json.promptFeedback?.blockReason) throw new Error(`Gemini 拒绝了这张图（${json.promptFeedback.blockReason}）`);
+  if (!text && cand?.finishReason && cand.finishReason !== "STOP") throw new Error(`Gemini 没有返回答案（${cand.finishReason}）`);
+  return text;
+}
+
 async function readJson(res) {
   const text = await res.text();
-  let json;
-  try { json = JSON.parse(text); } catch { json = null; }
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
   if (!res.ok) {
     const msg = json?.error?.message || json?.message || text.slice(0, 200);
     throw new Error(`HTTP ${res.status}：${msg}`);
@@ -106,21 +337,49 @@ async function readJson(res) {
 }
 
 function friendlyError(err) {
-  if (err.name === "AbortError") return "请求超时（60 秒），检查网络或换个更快的模型。";
+  if (err.name === "AbortError") return "请求超时（60 秒）";
   const m = String(err.message || err);
-  if (/Cannot access|chrome:\/\/|cannot be scripted|captureVisibleTab/i.test(m))
-    return "这个页面不能截图（比如 chrome:// 页面或扩展商店）。";
-  if (/401|403/.test(m)) return "API Key 无效或没有权限：" + m;
-  return m.slice(0, 250);
+  if (/HTTP 40[13]/.test(m)) return "API Key 无效或没有权限 · " + m;
+  if (/Failed to fetch/i.test(m)) return "连不上 API 地址，检查网络或地址是否填对";
+  return m.slice(0, 200);
 }
 
-function notify(title, message) {
+/* ---------------- 历史、复制、通知 ---------------- */
+
+async function saveHistory(s, entry) {
+  const { history = [] } = await chrome.storage.local.get("history");
+  history.unshift(entry);
+  await chrome.storage.local.set({ history: history.slice(0, Math.max(1, Number(s.historyLimit) || 20)) });
+}
+
+async function copyText(text) {
+  try {
+    await chrome.offscreen.createDocument({
+      url: "offscreen.html",
+      reasons: ["CLIPBOARD"],
+      justification: "把 AI 的答案复制到剪贴板"
+    });
+  } catch {} // 已经存在就直接用
+  const res = await chrome.runtime.sendMessage({ target: "offscreen", type: "copy", text });
+  return !!res?.ok;
+}
+
+function openResults() {
+  chrome.tabs.create({ url: chrome.runtime.getURL("result.html") });
+}
+
+function notify(s, title, message) {
   chrome.notifications.create({
     type: "basic",
     iconUrl: "icons/icon128.png",
     title,
-    message: message.slice(0, 500),
-    priority: 2
+    message: String(message).slice(0, 500),
+    priority: 2,
+    requireInteraction: s.notifyDuration === "sticky",
+    silent: !!s.silent
+  }, (id) => {
+    const sec = Number(s.notifyDuration);
+    if (id && sec > 0) setTimeout(() => chrome.notifications.clear(id), sec * 1000);
   });
 }
 
